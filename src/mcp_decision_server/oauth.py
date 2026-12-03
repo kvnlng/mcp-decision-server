@@ -170,7 +170,7 @@ class OidcVerifier:  # pylint: disable=too-many-instance-attributes
         subject = claims.get("sub")
         return AccessToken(token=token, client_id=str(client), scopes=_scopes(claims), expires_at=int(claims["exp"]),
                            resource=self.audience, subject=None if subject is None else str(subject),
-                           claims={"iss": claims["iss"]})
+                           claims={"iss": claims["iss"], "iat": claims.get("iat")})
 
 
 @dataclass(frozen=True)

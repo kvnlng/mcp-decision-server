@@ -8,6 +8,7 @@ which the server checks against the issuer's keys as it checks any token.
 """
 from __future__ import annotations
 
+import contextlib
 import contextvars
 import hashlib
 import json
@@ -24,6 +25,28 @@ NONCE_TTL = 300
 LEEWAY_SECONDS = 30
 
 _record: contextvars.ContextVar[str | None] = contextvars.ContextVar("elevation_record", default=None)
+# The call's elevation headers, taken by the server's middleware for the gate to read
+ELEVATION_NONCE: contextvars.ContextVar[str | None] = contextvars.ContextVar("elevation_nonce", default=None)
+ELEVATION_ACK: contextvars.ContextVar[float | None] = contextvars.ContextVar("elevation_acknowledged", default=None)
+
+
+def middleware():
+    """The server's middleware: takes the call's Elevation-Nonce and Elevation-Acknowledged headers, cleared when
+    the call ends. Only the client and the host know these headers; a bare agent neither sees nor sends them."""
+    async def elevation_middleware(ctx, call_next):
+        headers = getattr(getattr(ctx, "request", None), "headers", None) or {}
+        text = headers.get("Elevation-Acknowledged")
+        acknowledged = None
+        if text is not None:
+            with contextlib.suppress(ValueError):
+                acknowledged = float(text)
+        nonce, ack = ELEVATION_NONCE.set(headers.get("Elevation-Nonce")), ELEVATION_ACK.set(acknowledged)
+        try:
+            return await call_next(ctx)
+        finally:
+            ELEVATION_NONCE.reset(nonce)
+            ELEVATION_ACK.reset(ack)
+    return elevation_middleware
 
 
 def name_record(record: str) -> None:

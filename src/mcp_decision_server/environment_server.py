@@ -20,6 +20,7 @@ from typing import Any, Callable
 
 import pydantic_core
 from mcp.server import MCPServer
+from mcp.server.auth.middleware.auth_context import get_access_token
 from mcp.server.caching import CacheHint
 from mcp.server.mcpserver.exceptions import ResourceError, ToolError
 from mcp.server.mcpserver.prompts import Prompt
@@ -29,6 +30,7 @@ from mcp.types import INVALID_PARAMS, ToolAnnotations
 
 from . import admin as admin_module
 from . import derived
+from . import elevation
 from . import engine
 from . import instructions
 from . import oauth
@@ -69,6 +71,8 @@ class _Offering:  # pylint: disable=too-many-instance-attributes
     serve: Serve
     trace: tracing.TraceWriter | None
     admin: admin_module.Admin | None = None
+    gate: elevation.Gate | None = None
+    audit: elevation.AuditLog | None = None
     checks: Any = None      # a checks.Checks, rebaselined at each reload
     offered: list[str] = field(default_factory=list)
     resources: set[str] = field(default_factory=set)
@@ -87,7 +91,11 @@ def _tool(run: Callable[[Environment, dict], dict], signature: inspect.Signature
         with trace.call(name, text) if trace else contextlib.nullcontext({}) as record:
             try:
                 with offering.holder.use() as env:
-                    result = run(env, arguments)
+                    declaration = env.sensitive.get(name)
+                    if declaration is None:
+                        result = run(env, arguments)
+                    else:
+                        result = _gated_read(offering, name, arguments, declaration, lambda: run(env, arguments))
                 record["outcome"] = {"ok": True, **_branch_counts(result)}
                 if trace:
                     record["result_size_bytes"] = len(json.dumps(result, default=str).encode())
@@ -229,6 +237,73 @@ def _add_document_tools(add: Callable, name: str, collection) -> None:
             inspect.Signature([ident, _optional("depth", int, 1)], return_annotation=_RESULT))
 
 
+@dataclass
+class _Verdict:
+    """The gate's answer to a sensitive read: whether it may run, and what its audit row holds."""
+    read: bool
+    elevation: dict | None = None
+    nonce: str | None = None
+    subject: str | None = None
+    client_id: str | None = None
+    token_iat: float | None = None
+    acknowledged_at: float | None = None
+
+
+def _verdict(offering: _Offering, name: str, arguments: dict, declaration: dict) -> _Verdict:
+    """Whether the call may read: its token carries the scope, or its nonce checks out against this call and
+    this user. Neither: the elevation result, with a fresh nonce."""
+    token = get_access_token()
+    subject = token.subject if token is not None else None
+    scopes = token.scopes if token is not None else []
+    iat = token.claims.get("iat") if token is not None and isinstance(token.claims.get("iat"), (int, float)) else None
+    nonce = elevation.ELEVATION_NONCE.get()
+    if nonce is not None:
+        checked = offering.gate.verify(nonce, name, elevation.arg_hash(arguments), subject, token_iat=iat)
+        return _Verdict(checked is not None and declaration["scope"] in scopes, None, nonce, subject,
+                        token.client_id if token is not None else None, iat, elevation.ELEVATION_ACK.get())
+    if declaration["scope"] in scopes:
+        return _Verdict(True, None, None, subject, token.client_id if token is not None else None, iat,
+                        elevation.ELEVATION_ACK.get())
+    issued = offering.gate.issue(name, elevation.arg_hash(arguments), subject, declaration["scope"],
+                                 declaration["classification"])
+    return _Verdict(False, {"elevation": {"nonce": issued["nonce"], "expires": issued["expires"],
+                                          "scope": declaration["scope"],
+                                          "classification": declaration["classification"]}})
+
+
+def _record_name(name: str, arguments: dict) -> str:
+    """The log's name for the read: a document read is its collection and id, else the record the owner's code
+    named, else the call's arguments."""
+    if name.startswith("document_") and isinstance(arguments.get("id"), str):
+        return f"{name.removeprefix('document_')}/{arguments['id']}"
+    return elevation.take_record() or elevation.arg_hash(arguments)
+
+
+# pylint: disable-next=too-many-arguments,too-many-positional-arguments
+def _audit(offering: _Offering, name: str, arguments: dict, declaration: dict, verdict: _Verdict,
+           outcome: str) -> None:
+    """The row for the read or the refusal, committed before the answer goes back."""
+    offering.audit.record(user=verdict.subject or "unknown", client_id=verdict.client_id or "unknown", tool=name,
+                          arg_hash=elevation.arg_hash(arguments), record=_record_name(name, arguments), version=None,
+                          classification=declaration["classification"], scope=declaration["scope"],
+                          nonce=verdict.nonce, token_iat=verdict.token_iat,
+                          acknowledged_at=verdict.acknowledged_at, outcome=outcome)
+
+
+def _gated_read(offering: _Offering, name: str, arguments: dict, declaration: dict, run: Callable[[], dict]) -> dict:
+    """The gate on a sensitive tool: the elevation result, or the read with its audit row written before it is
+    returned. A retry that fails the check is a one-line refusal, and the nonce is spent either way."""
+    verdict = _verdict(offering, name, arguments, declaration)
+    if verdict.elevation is not None:
+        return verdict.elevation
+    if not verdict.read:
+        _audit(offering, name, arguments, declaration, verdict, "refused")
+        raise ToolError(f"{name}: the elevation check did not pass; ask again")
+    result = run()
+    _audit(offering, name, arguments, declaration, verdict, "read")
+    return result
+
+
 def _json(trace, uri: str, run: Callable[[], dict]) -> str:
     """A resource's content: what run returns, as JSON the way a tool's result is; a failure is a ResourceError
     carrying the one-line reason, as a tool's is a ToolError. With `trace`, the read is written to it like a call,
@@ -316,9 +391,21 @@ def _readable(env: Environment, offering: _Offering) -> list[str]:
 
 
 def _read(offering: _Offering, uri: str, run: Callable[[Environment], dict]) -> str:
-    """A resource read: run with the environment current when the read starts, as JSON."""
+    """A resource read: run with the environment current when the read starts, as JSON. A marked one goes through
+    the gate: its elevation result is the content, and a retry that fails the check is a ResourceError."""
     with offering.holder.use() as env:
-        return _json(offering.trace, uri, lambda: run(env))
+        declaration = env.sensitive.get(uri)
+        if declaration is None:
+            return _json(offering.trace, uri, lambda: run(env))
+        verdict = _verdict(offering, uri, {"uri": uri}, declaration)
+        if verdict.elevation is not None:
+            return pydantic_core.to_json(verdict.elevation).decode()
+        if not verdict.read:
+            _audit(offering, uri, {"uri": uri}, declaration, verdict, "refused")
+            raise ResourceError(f"{uri}: the elevation check did not pass; ask again")
+        found = _json(offering.trace, uri, lambda: run(env))
+        _audit(offering, uri, {"uri": uri}, declaration, verdict, "read")
+        return found
 
 
 def _rule(offering: _Offering, env: Environment, name: str) -> dict:
@@ -425,25 +512,40 @@ def _offer_tools(server: MCPServer, offering: _Offering, found: list, offered: l
     offering.offered = list(offered)
 
 
-# pylint: disable-next=too-many-arguments
+# pylint: disable-next=too-many-arguments,too-many-positional-arguments
 def build_environment_server(env_or_holder: Environment | Holder, trace: tracing.TraceWriter | None = None,
                              auth: oauth.OAuth | None = None, serve: Serve = Serve(),
-                             admin: admin_module.Admin | None = None, **server_options) -> MCPServer:
+                             admin: admin_module.Admin | None = None, gate: elevation.Gate | None = None,
+                             audit: elevation.AuditLog | None = None, **server_options) -> MCPServer:
     """The MCP server for an environment, or for the one a Holder holds, which `reload` can replace while it runs;
     server.holder is the holder. With `trace`, each call is written to the trace; with `auth`, HTTP callers need a
     token; `server_options` go to MCPServer. `serve` chooses the tools offered (serving.py; an unknown one is a
     ScenarioError); every tool here only reads, so read-only changes nothing but describe. A tool that writes, if
     one is ever added, must not run when serve.read_only is set. With `admin`, the tools it disables are hidden and
-    refused (admin.py), tools/list carries a 30-second ttlMs and a change to the list is announced on admin.bus."""
+    refused (admin.py), tools/list carries a 30-second ttlMs and a change to the list is announced on admin.bus.
+    With `gate` and `audit`, together, the environment's sensitive reads go through the gate (elevation.py); a
+    sensitive environment is never served without them."""
+    if (gate is None) != (audit is None):
+        raise ScenarioError("a gate needs an audit log and an audit log needs a gate; give both or neither")
     holder = env_or_holder if isinstance(env_or_holder, Holder) else Holder(env_or_holder)
     env = holder.current
-    offering = _Offering(holder, serve, trace, admin)
+    if env.sensitive and gate is None:
+        raise ScenarioError(f"the sensitive reads ({', '.join(sorted(env.sensitive))}) are not served without a "
+                            "gate and an audit log")
+    offering = _Offering(holder, serve, trace, admin, gate=gate, audit=audit)
     found = _found(env, offering)
     offered, _ = serving.choose(serve, [name for name, *_ in found])
+    middleware = []
+    if admin:
+        middleware.append(admin_module.middleware(admin))
+    if gate is not None:
+        middleware.append(elevation.middleware())
     if admin:
         admin.known = lambda: set(offering.offered)
-        server_options = {"middleware": [admin_module.middleware(admin)], "subscriptions": admin.bus,
+        server_options = {"middleware": middleware, "subscriptions": admin.bus,
                           "cache_hints": {"tools/list": CacheHint(ttl_ms=30_000)}, **server_options}
+    elif middleware:
+        server_options = {"middleware": middleware, **server_options}
     server = MCPServer("decision-server", instructions=_instructions(env), log_level="WARNING",
                        **oauth.server_options(auth), **server_options)
     server.holder = holder
@@ -462,6 +564,9 @@ def reload(server: MCPServer, new: Environment) -> dict:
     error is raised. When the tools change on a server with an admin, the change is announced on admin.bus from the
     running event loop."""
     offering: _Offering = server.offering
+    if new.sensitive and offering.gate is None:
+        raise ScenarioError(f"the sensitive reads ({', '.join(sorted(new.sensitive))}) are not served without a "
+                            "gate and an audit log; the server was started without one")
     with offering.reloading:
         try:
             found = _found(new, offering)
