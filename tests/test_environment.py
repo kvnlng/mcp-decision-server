@@ -223,3 +223,30 @@ def test_a_bad_second_reader_is_refused_before_a_store_is_connected(write_enviro
     with pytest.raises(ScenarioError, match="^derived.second_reader: must be a table"):
         load_environment(write_environment(WITH_DOCUMENTS + '\n[derived]\nsecond_reader = "nope"\n'))
     assert not connected
+
+
+def test_a_sensitive_declaration_loads(write_environment):
+    toml = (ENV_TOML + '\n[sensitive]\n'
+            'query_suppliers = { scope = "read:suppliers", classification = "confidential" }\n'
+            '"environment://describe" = { scope = "read:toy", classification = "internal" }\n')
+    env = load_environment(write_environment(toml=toml))
+    assert env.sensitive == {"query_suppliers": {"scope": "read:suppliers", "classification": "confidential"},
+                             "environment://describe": {"scope": "read:toy", "classification": "internal"}}
+
+
+def test_no_declaration_means_nothing_is_sensitive(write_environment):
+    assert not load_environment(write_environment()).sensitive
+
+
+def test_an_undeclared_tool_cannot_be_marked_sensitive(write_environment):
+    toml = ENV_TOML + '\n[sensitive]\nno_such_tool = { scope = "s", classification = "c" }\n'
+    with pytest.raises(ScenarioError, match="sensitive.no_such_tool: no such tool or resource"):
+        load_environment(write_environment(toml=toml))
+
+
+@pytest.mark.parametrize("missing", ["scope", "classification"])
+def test_a_declaration_needs_a_scope_and_a_classification(write_environment, missing):
+    key, value = ("classification", '"c"') if missing == "scope" else ("scope", '"s"')
+    toml = ENV_TOML + f'\n[sensitive]\nquery_suppliers = {{ {key} = {value} }}\n'
+    with pytest.raises(ScenarioError, match=f"sensitive.query_suppliers.{missing}: must be text"):
+        load_environment(write_environment(toml=toml))

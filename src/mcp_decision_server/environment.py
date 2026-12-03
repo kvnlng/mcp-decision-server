@@ -256,6 +256,7 @@ class Environment:  # pylint: disable=too-many-instance-attributes
     slot_statuses: dict[str, str] = field(default_factory=dict)     # slot name -> its entry's status, or not derived
     document_settings: docs.DocumentSettings | None = None          # what `store` and `embedder` were made from
     graph_settings: GraphSettings | None = None                     # what `graph` or the Neo4j connector was made from
+    sensitive: dict[str, dict] = field(default_factory=dict)        # [sensitive]: name -> {scope, classification}
 
     def topics(self) -> list[str]:
         """The kinds of decision the rules govern."""
@@ -322,6 +323,36 @@ def _parts(data: dict, key: str) -> dict[str, dict]:
         if not isinstance(table, dict):
             raise ScenarioError(f"{key}.{name}: must be a table")
     return parts
+
+
+# pylint: disable-next=too-many-arguments,too-many-positional-arguments
+def _offered_tools(queries, decisions, calculations, judges, scenarios, collections, doc_tools: bool) -> set[str]:
+    """Every tool the environment can offer: each part's tools, the document tools, the rules' and describe."""
+    tools = ({f"query_{name}" for name in queries} | {f"decision_{name}" for name in decisions} |
+             {f"calculation_{name}" for name in calculations} | {f"judge_{name}" for name in judges} |
+             {f"scenario_{name}" for name in scenarios} | {"describe"})
+    if doc_tools:
+        for name in collections:
+            tools |= {f"search_{name}", f"document_{name}", f"cites_{name}", f"cited_by_{name}"}
+    if any(topic for decision in decisions.values() if decision.rule for topic in decision.rule.governs):
+        tools |= {"rules", "rule"}
+    return tools
+
+
+def _sensitive(data: dict, tools: set[str], has_derived: bool) -> dict[str, dict]:
+    """[sensitive]: the reads that need elevation. A name is a tool the environment offers, or one of the fixed
+    resources the server adds (environment://describe always; derived://in-force with a derived table). A resource
+    that stands for a tool, such as document://{collection}/{id}, follows the tool it stands for."""
+    found: dict[str, dict] = {}
+    fixed = {"environment://describe"} | ({"derived://in-force"} if has_derived else set())
+    for name, table in _table(data, "sensitive", "sensitive").items():
+        if not isinstance(table, dict):
+            raise ScenarioError(f"sensitive.{name}: must be a table")
+        if name not in tools and name not in fixed:
+            raise ScenarioError(f"sensitive.{name}: no such tool or resource; the tools are {', '.join(sorted(tools))}")
+        found[name] = {"scope": _text(table, "scope", f"sensitive.{name}"),
+                       "classification": _text(table, "classification", f"sensitive.{name}")}
+    return found
 
 
 def _import(folder: Path, name: str) -> ModuleType:
@@ -865,12 +896,16 @@ def load_environment(path: str | Path, backend: str | None = None,
         if opened is not None and hasattr(opened, "close"):
             opened.close()
         raise
+    doc_tools = document_settings.tools if document_settings else True
+    sensitive = _sensitive(data, _offered_tools(queries, decisions | filled.decisions, calculations, judges,
+                                                scenarios, collections, doc_tools),
+                           bool(slots) or bool(admitted_statuses))
     return Environment(path, _text(head, "name", "environment"), _text(head, "description", "environment"), graph,
                        functions, connector, queries, decisions | filled.decisions,
                        calculations, scenarios,
                        judges, clm, information, collections, store, embedder,
-                       document_settings.tools if document_settings else True,
+                       doc_tools,
                        document_settings.cited_text if document_settings else True, slots, filled.unfilled,
                        tuple(filled.admitted), admitted_statuses, admit is not None,
                        filled.facts, second, filled.statuses,
-                       document_settings, settings)
+                       document_settings, settings, sensitive=sensitive)
