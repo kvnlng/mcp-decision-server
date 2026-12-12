@@ -28,7 +28,7 @@ class Issuer:
 
     def __init__(self):
         self.queries, self.forms, self.codes = [], [], {}
-        self.deny, self.count = False, 0
+        self.deny, self.count, self.grants = False, 0, 0
 
     def app(self, issuer_url):
         # The issuer's paths, as a real one serves them: under the issuer's own path prefix
@@ -55,9 +55,9 @@ class Issuer:
                 challenge = self.codes.pop(form.get("code", ""), None)
                 if challenge is None or _s256(form.get("code_verifier", "")) != challenge:
                     return JSONResponse({"error": "invalid_grant"}, status_code=400)
-            self.count += 1
-            return JSONResponse({"access_token": f"access{self.count}", "token_type": "Bearer", "expires_in": 300,
-                                 "refresh_token": f"refresh{self.count}", "scope": "openid decide"})
+            self.grants += 1
+            return JSONResponse({"access_token": f"access{self.grants}", "token_type": "Bearer", "expires_in": 300,
+                                 "refresh_token": f"refresh{self.grants}", "scope": "openid decide"})
 
         return Starlette(routes=[Route(f"{prefix}/.well-known/openid-configuration", discovery),
                                  Route(f"{prefix}/authorize", authorize),
