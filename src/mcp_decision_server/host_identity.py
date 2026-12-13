@@ -2,8 +2,8 @@
 
 The host signs the user in against the shared issuer before it forwards a call, and signs in again —
 with the elevated scope, and `prompt=login` so the issuer may require a fresh credential — when a
-sensitive read asks for it. The tokens live in the host's memory for the invocation and are never
-written to disk; an error says one line and never names token material.
+sensitive read asks for it. The tokens live in the host's memory only and are never written to disk; an error says
+one line and never names token material.
 """
 from __future__ import annotations
 

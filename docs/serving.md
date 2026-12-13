@@ -104,7 +104,7 @@ server = "http://127.0.0.1:8000/mcp"
 
 The **host** runs on the user's machine; the agent starts it, as it starts a decision server. It aggregates the
 clients behind one interface — each client's tools prefixed with the client's name — signs the user in against the
-shared identity provider, and keeps the token in memory for the invocation. Its file names the provider and the
+shared identity provider, and keeps the token in memory only. Its file names the provider and the
 clients:
 
 ```toml
@@ -132,6 +132,10 @@ which client, which tool, the arguments, the classification, and the line that t
 explained in an audit — and the user acknowledges or declines. Acknowledging signs the user in again with the elevated
 scope and retries the call; the agent sees only the outcome. A declined check, a failed sign-in or a refused retry is
 one line, with the read not having happened.
+
+The elevated token is kept for its life, so later sensitive reads go through without the check until it expires; a
+refresh that keeps the scope extends the window, so the issuer should give elevated tokens a short expiry. Every
+read is logged either way, and a read that went through without the check has no nonce in its row.
 
 The server writes each sensitive read and refusal to the `--audit` file before the answer goes back: the user, the
 client, the tool, the record, the classification, the scope, the nonce, the token's issue time, the acknowledgment

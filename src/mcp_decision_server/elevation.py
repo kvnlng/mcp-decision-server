@@ -32,7 +32,8 @@ ELEVATION_ACK: contextvars.ContextVar[float | None] = contextvars.ContextVar("el
 
 def middleware():
     """The server's middleware: takes the call's Elevation-Nonce and Elevation-Acknowledged headers, cleared when
-    the call ends. Only the client and the host know these headers; a bare agent neither sees nor sends them."""
+    the call ends. The client and the host send them; the agent sees the nonce in the elevation result and cannot
+    use it, the retry needing the user's elevated token."""
     async def elevation_middleware(ctx, call_next):
         headers = getattr(getattr(ctx, "request", None), "headers", None) or {}
         text = headers.get("Elevation-Acknowledged")

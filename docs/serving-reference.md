@@ -77,8 +77,9 @@ The overview has the command ([serving.md](serving.md#with-tokens-from-your-iden
 
 ### The elevation headers
 
-A sensitive read answers with the elevation result, and the retry carries two headers. Only the client and the host
-know them — never a tool argument, and a bare agent neither sees nor sends them:
+A sensitive read answers with the elevation result, and the retry carries two headers. The result — with its nonce —
+comes back to the agent, and the nonce is useless to it: the retry needs the user's elevated token, which the agent
+never sees, and the headers are never a tool argument:
 
 - `Elevation-Nonce`: the nonce the elevation result named — single-use, bound to the tool, the exact arguments and
   the user, and short-lived. Any presentation of it consumes it, a correct one or not.
