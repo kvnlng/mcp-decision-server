@@ -84,6 +84,60 @@ The other methods are `tools/list`, `resources/templates/list` and `prompts/list
 prints JSON: a rule or a passage as JSON, the prompt as one user message
 ([environment.md](environment.md#resources-a-prompt-and-context)). The scenario server offers tools only.
 
+## Sensitive reads: the client and the host
+
+An environment marks its sensitive reads in the `[sensitive]` table
+([reference](environment-reference.md#sensitive-reads)). A read asked for without the elevated scope neither answers with
+data nor fails: it answers with an elevation result — a single-use nonce, the scope the read needs, and its
+classification. Two optional components let a person confirm each sensitive read at the moment it is asked for.
+
+The **client** runs beside its server, shipped by the implementer: one per server, shared by that server's users. It
+is a thin proxy that forwards each call on a fresh connection carrying the caller's token and, on a retry, the
+elevation headers, and relays results unchanged; it renames nothing, verifies no token and holds no state, so the
+server decides. Its file names the server:
+
+```toml
+[client]
+name = "handbook"
+server = "http://127.0.0.1:8000/mcp"
+```
+
+The **host** runs on the user's machine; the agent starts it, as it starts a decision server. It aggregates the
+clients behind one interface — each client's tools prefixed with the client's name — signs the user in against the
+shared identity provider, and keeps the token in memory for the invocation. Its file names the provider and the
+clients:
+
+```toml
+[identity]
+issuer = "https://login.example.org/realms/clm"
+client_id = "decision-host"
+scopes = ["decide"]
+
+[[client]]
+name = "handbook"
+url = "https://handbook.example.org/mcp"
+```
+
+The three commands, from the server out:
+
+```bash
+uv run decision-server my_environment/environment.toml --http --auth oauth \
+    --issuer https://login.example.org/realms/clm --audience decision-server --scope decide --audit audit.sqlite3
+uv run decision-client client.toml
+uv run decision-host host.toml
+```
+
+On first use the host signs the user in. When a call answers with the elevation result, the host shows a local page —
+which client, which tool, the arguments, the classification, and the line that the read is logged and would be
+explained in an audit — and the user acknowledges or declines. Acknowledging signs the user in again with the elevated
+scope and retries the call; the agent sees only the outcome. A declined check, a failed sign-in or a refused retry is
+one line, with the read not having happened.
+
+The server writes each sensitive read and refusal to the `--audit` file before the answer goes back: the user, the
+client, the tool, the record, the classification, the scope, the nonce, the token's issue time, the acknowledgment
+time, and the outcome. A sensitive environment is never served with a key or over stdio, and will not start without
+`--audit`.
+
 ## Choosing the tools, and a read-only server
 
 By default a server offers every tool it has. An operator can offer fewer, for a scenario or an environment:
