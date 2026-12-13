@@ -4,6 +4,7 @@
 import asyncio
 import base64
 import hashlib
+import socket
 import time
 from urllib.parse import urlsplit
 
@@ -138,3 +139,18 @@ def test_the_issuer_must_be_secure():
         host_identity.Identity("http://login.example.test/realms/clm", "decision-host", ["decide"])
     # http on this computer is secure, as oauth.is_secure rules
     host_identity.Identity("http://127.0.0.1:8080/realms/clm", "decision-host", ["decide"])
+
+
+def test_a_callback_port_in_use_is_one_line():
+    """The listener that cannot open its port refuses with one line naming the redirect."""
+    taken = socket.socket()
+    taken.bind(("127.0.0.1", 0))
+    taken.listen(1)
+    port = taken.getsockname()[1]
+    check = host_identity.Identity("http://127.0.0.1:8080/realms/clm", "decision-host", ["decide"],
+                                   redirect=f"http://127.0.0.1:{port}/callback")
+    with pytest.raises(host_identity.IdentityError) as refused:
+        # pylint: disable-next=protected-access
+        check._listen()
+    assert str(port) in str(refused.value) and "\n" not in str(refused.value)
+    taken.close()

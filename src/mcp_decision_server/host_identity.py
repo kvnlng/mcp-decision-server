@@ -75,14 +75,18 @@ class Identity:
 
     def _listen(self) -> socket.socket:
         """The callback's listener, bound and listening before the browser is opened, so no answer arrives at
-        a closed door."""
+        a closed door; a port that cannot be opened refuses with one line."""
         parts = urlsplit(self.redirect)
         host = parts.hostname or "127.0.0.1"
         port = parts.port or (443 if parts.scheme == "https" else 80)
         listener = socket.socket()
-        listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        listener.bind((host, port))
-        listener.listen(1)
+        try:
+            listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            listener.bind((host, port))
+            listener.listen(1)
+        except OSError as error:
+            listener.close()
+            raise IdentityError(f"the sign-in cannot listen on {self.redirect}: {error}") from error
         listener.settimeout(CALLBACK_TIMEOUT)
         return listener
 
