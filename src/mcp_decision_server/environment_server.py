@@ -92,10 +92,22 @@ def _tool(run: Callable[[Environment, dict], dict], signature: inspect.Signature
             try:
                 with offering.holder.use() as env:
                     declaration = env.sensitive.get(name)
-                    if declaration is None:
-                        result = run(env, arguments)
-                    else:
+                    if declaration is not None:
                         result = _gated_read(offering, name, arguments, declaration, lambda: run(env, arguments))
+                    elif elevation.ELEVATION_NONCE.get() is not None:
+                        # A retry of an elevated read this tool's code asked for: the nonce must check out
+                        # against this call and this user before the read runs. run gets a copy, so the
+                        # arguments the nonce was bound to are the ones the caller sent.
+                        result = _gated_read(offering, name, arguments, {}, lambda: run(env, dict(arguments)))
+                    else:
+                        try:
+                            result = run(env, dict(arguments))
+                        except engine.ElevationRequired as ask:
+                            # The code this tool runs asked for a marked read: pause and elevate, as a declared
+                            # tool does, the declaration being the marked read's.
+                            result = _gated_read(offering, name, arguments,
+                                                 {"scope": ask.scope, "classification": ask.classification},
+                                                 lambda: run(env, dict(arguments)))
                 record["outcome"] = {"ok": True, **_branch_counts(result)}
                 if trace:
                     record["result_size_bytes"] = len(json.dumps(result, default=str).encode())
@@ -238,7 +250,7 @@ def _add_document_tools(add: Callable, name: str, collection) -> None:
 
 
 @dataclass
-class _Verdict:
+class _Verdict:  # pylint: disable=too-many-instance-attributes
     """The gate's answer to a sensitive read: whether it may run, and what its audit row holds."""
     read: bool
     elevation: dict | None = None
@@ -247,11 +259,14 @@ class _Verdict:
     client_id: str | None = None
     token_iat: float | None = None
     acknowledged_at: float | None = None
+    scope: str | None = None
+    classification: str | None = None
 
 
 def _verdict(offering: _Offering, name: str, arguments: dict, declaration: dict) -> _Verdict:
     """Whether the call may read: its token carries the scope, or its nonce checks out against this call and
-    this user. Neither: the elevation result, with a fresh nonce."""
+    this user. Neither: the elevation result, with a fresh nonce. The audit row's scope and classification come
+    from the nonce when one is presented, else from the declaration."""
     token = get_access_token()
     subject = token.subject if token is not None else None
     scopes = token.scopes if token is not None else []
@@ -259,16 +274,19 @@ def _verdict(offering: _Offering, name: str, arguments: dict, declaration: dict)
     nonce = elevation.ELEVATION_NONCE.get()
     if nonce is not None:
         checked = offering.gate.verify(nonce, name, elevation.arg_hash(arguments), subject, token_iat=iat)
-        return _Verdict(checked is not None and declaration["scope"] in scopes, None, nonce, subject,
-                        token.client_id if token is not None else None, iat, elevation.ELEVATION_ACK.get())
+        return _Verdict(checked is not None and checked["scope"] in scopes, None, nonce, subject,
+                        token.client_id if token is not None else None, iat, elevation.ELEVATION_ACK.get(),
+                        checked["scope"] if checked is not None else declaration.get("scope"),
+                        checked["classification"] if checked is not None else declaration.get("classification"))
     if declaration["scope"] in scopes:
         return _Verdict(True, None, None, subject, token.client_id if token is not None else None, iat,
-                        elevation.ELEVATION_ACK.get())
+                        elevation.ELEVATION_ACK.get(), declaration["scope"], declaration["classification"])
     issued = offering.gate.issue(name, elevation.arg_hash(arguments), subject, declaration["scope"],
                                  declaration["classification"])
     return _Verdict(False, {"elevation": {"nonce": issued["nonce"], "expires": issued["expires"],
                                           "scope": declaration["scope"],
-                                          "classification": declaration["classification"]}})
+                                          "classification": declaration["classification"]}},
+                    scope=declaration["scope"], classification=declaration["classification"])
 
 
 def _record_name(name: str, arguments: dict) -> str:
@@ -280,12 +298,12 @@ def _record_name(name: str, arguments: dict) -> str:
 
 
 # pylint: disable-next=too-many-arguments,too-many-positional-arguments
-def _audit(offering: _Offering, name: str, arguments: dict, declaration: dict, verdict: _Verdict,
-           outcome: str) -> None:
-    """The row for the read or the refusal, committed before the answer goes back."""
+def _audit(offering: _Offering, name: str, arguments: dict, verdict: _Verdict, outcome: str) -> None:
+    """The row for the read or the refusal, committed before the answer goes back. The scope and classification
+    are the verdict's: the nonce's when one was presented, else the declaration's."""
     offering.audit.record(user=verdict.subject or "unknown", client_id=verdict.client_id or "unknown", tool=name,
                           arg_hash=elevation.arg_hash(arguments), record=_record_name(name, arguments), version=None,
-                          classification=declaration["classification"], scope=declaration["scope"],
+                          classification=verdict.classification, scope=verdict.scope,
                           nonce=verdict.nonce, token_iat=verdict.token_iat,
                           acknowledged_at=verdict.acknowledged_at, outcome=outcome)
 
@@ -297,10 +315,10 @@ def _gated_read(offering: _Offering, name: str, arguments: dict, declaration: di
     if verdict.elevation is not None:
         return verdict.elevation
     if not verdict.read:
-        _audit(offering, name, arguments, declaration, verdict, "refused")
+        _audit(offering, name, arguments, verdict, "refused")
         raise ToolError(f"{name}: the elevation check did not pass; ask again")
     result = run()
-    _audit(offering, name, arguments, declaration, verdict, "read")
+    _audit(offering, name, arguments, verdict, "read")
     return result
 
 
@@ -390,21 +408,33 @@ def _readable(env: Environment, offering: _Offering) -> list[str]:
     return [name for name in env.collections if f"document_{name}" in offered]
 
 
+def _stands_for(uri: str) -> str | None:
+    """The tool a resource uri stands for, so that a marked tool marks the resource that stands for it and the
+    data cannot be read around the gate: a document resource stands for its collection's document tool, a rule
+    resource for the rule tool. The fixed resources stand for nothing and are marked in their own right."""
+    if uri.startswith("document://"):
+        return f"document_{uri.removeprefix('document://').split('/')[0]}"
+    if uri.startswith("rule://"):
+        return "rule"
+    return None
+
+
 def _read(offering: _Offering, uri: str, run: Callable[[Environment], dict]) -> str:
-    """A resource read: run with the environment current when the read starts, as JSON. A marked one goes through
-    the gate: its elevation result is the content, and a retry that fails the check is a ResourceError."""
+    """A resource read: run with the environment current when the read starts, as JSON. A marked one — or one
+    standing for a marked tool — goes through the gate: its elevation result is the content, and a retry that
+    fails the check is a ResourceError."""
     with offering.holder.use() as env:
-        declaration = env.sensitive.get(uri)
+        declaration = env.sensitive.get(uri) or env.sensitive.get(_stands_for(uri))
         if declaration is None:
             return _json(offering.trace, uri, lambda: run(env))
         verdict = _verdict(offering, uri, {"uri": uri}, declaration)
         if verdict.elevation is not None:
             return pydantic_core.to_json(verdict.elevation).decode()
         if not verdict.read:
-            _audit(offering, uri, {"uri": uri}, declaration, verdict, "refused")
+            _audit(offering, uri, {"uri": uri}, verdict, "refused")
             raise ResourceError(f"{uri}: the elevation check did not pass; ask again")
         found = _json(offering.trace, uri, lambda: run(env))
-        _audit(offering, uri, {"uri": uri}, declaration, verdict, "read")
+        _audit(offering, uri, {"uri": uri}, verdict, "read")
         return found
 
 

@@ -8,6 +8,7 @@ import time
 import httpx2
 import pytest
 from conftest import ENV_FUNCTIONS, ENV_TOML, free_port, serving
+from fake_documents import FakeStore
 from mcp import Client
 from mcp.client.streamable_http import streamable_http_client
 from test_oauth import AUDIENCE, ISSUER, Issuer, token
@@ -22,14 +23,31 @@ SENSITIVE = (ENV_TOML + '\n[sensitive]\n'
              'query_suppliers = { scope = "read:suppliers", classification = "confidential" }\n')
 BASE = "openid decide"
 ELEVATED = "openid decide read:suppliers"
+# A collection of documents, so a document tool and the resource standing for it are offered
+DOCUMENTS = '''
+[documents]
+password_env = "TOY_DOCUMENTS_PASSWORD"
+
+[collections.cases]
+description = "Court opinions on non-competes"
+embedding_model = "toy-embed"
+filters = { state = "string", year = "integer" }
+'''
+CASES = [{"id": "case-a", "citation": "100 S.W.3d 1", "title": "Case A",
+          "metadata": {"state": "TX", "year": 2019},
+          "passages": [{"label": "1", "text": "We reform the covenant to the territory he served."}], "cites": []}]
+BUILT = {"built_at": "2026-11-03T12:00:00Z", "source": "test", "model": "toy-embed", "dimensions": 26}
+SENSITIVE_DOC = '\n[sensitive]\ndocument_cases = { scope = "read:cases", classification = "confidential" }\n'
+ELEVATED_DOC = "openid decide read:cases"
 
 
-def _serve(path, gate, audit):
-    """The environment at `path` over HTTP with the test issuer, `gate` and `audit`; -> (url, app, port)."""
+def _serve(path, gate, audit, store=None):
+    """The environment at `path` over HTTP with the test issuer, `gate` and `audit`; `store` replaces the
+    document store; -> (url, app, port)."""
     port = free_port()
     url = f"http://127.0.0.1:{port}/mcp"
     auth = oauth.oauth(ISSUER, AUDIENCE, ["decide"], url, fetch=Issuer().fetch)
-    env_server = build_environment_server(load_environment(path), auth=auth, gate=gate, audit=audit)
+    env_server = build_environment_server(load_environment(path, store=store), auth=auth, gate=gate, audit=audit)
     return url, server.http_app(env_server, None), port
 
 
@@ -142,6 +160,48 @@ async def test_a_marked_resource_answers_with_the_elevation_object(write_environ
             async with Client(streamable_http_client(url, http_client=http)) as client:
                 described = json.loads((await client.read_resource("environment://describe")).contents[0].text)
     assert described["name"] == "Toy sourcing"
+
+
+@pytest.mark.anyio
+async def test_a_resource_standing_for_a_marked_tool_is_gated(write_environment, tmp_path):
+    """Marking the document tool marks the document resource that stands for it, so the data cannot be read
+    around the gate: a base token gets the elevation object, an elevated token the document."""
+    store = FakeStore()
+    store.replace("cases", CASES, [], BUILT)
+    url, app, port = _serve(write_environment(ENV_TOML + DOCUMENTS + SENSITIVE_DOC), elevation.Gate(),
+                            elevation.AuditLog(tmp_path / "audit.sqlite3"), store=store)
+    with serving(app, port):
+        async with httpx2.AsyncClient(headers={"Authorization": f"Bearer {token(scope=BASE)}"}) as http:
+            async with Client(streamable_http_client(url, http_client=http)) as client:
+                asked = json.loads((await client.read_resource("document://cases/case-a")).contents[0].text)
+        assert asked["elevation"]["scope"] == "read:cases" and asked["elevation"]["classification"] == "confidential"
+        async with httpx2.AsyncClient(headers={"Authorization": f"Bearer {token(scope=ELEVATED_DOC)}"}) as http:
+            async with Client(streamable_http_client(url, http_client=http)) as client:
+                found = json.loads((await client.read_resource("document://cases/case-a")).contents[0].text)
+    assert found["document"]["id"] == "case-a"
+
+
+@pytest.mark.anyio
+async def test_a_scenario_running_a_marked_query_is_gated(gated):
+    """Marking the query marks the scenario that runs it: a base token gets the elevation result, an elevated
+    token the scenario, and the replayed nonce is refused."""
+    url, _gate, audit = gated
+    asked = (await call(url, token(scope=BASE), tool="scenario_sourcing",
+                        arguments={"product": "P1"})).structured_content
+    assert asked["elevation"]["scope"] == "read:suppliers" and asked["elevation"]["classification"] == "confidential"
+    nonce = asked["elevation"]["nonce"]
+    read = await call(url, token(scope=ELEVATED), tool="scenario_sourcing", arguments={"product": "P1"},
+                      extra={"Elevation-Nonce": nonce})
+    assert read.structured_content["scenario"] == "sourcing"
+    found = rows(audit)
+    assert len(found) == 1
+    row = found[0]
+    # user, client_id, tool, (arg_hash, record, version), classification, scope, nonce, (iat), ack, outcome
+    assert (row[2], row[6], row[7], row[8], row[11]) == ("scenario_sourcing", "confidential", "read:suppliers",
+                                                         nonce, "read")
+    again = await call(url, token(scope=ELEVATED), tool="scenario_sourcing", arguments={"product": "P1"},
+                       extra={"Elevation-Nonce": nonce})
+    assert again.is_error and "the elevation check did not pass" in again.content[0].text
 
 
 def test_a_sensitive_environment_refuses_key_auth_and_stdio(write_environment, monkeypatch, capsys):
