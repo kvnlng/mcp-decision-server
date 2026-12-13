@@ -206,3 +206,7 @@ def test_the_config_is_checked(tmp_path, capsys):
     path.write_text('[[client]]\nname = "a"\nurl = "http://127.0.0.1:1/mcp"\n')
     assert host.main([str(path)]) == 2
     assert "issuer" in capsys.readouterr().err
+    path.write_text(good + '[[client]]\nname = "a"\nurl = "http://127.0.0.1:1/mcp"\n\n'
+                    '[[client]]\nname = "a"\nurl = "http://127.0.0.1:2/mcp"\n')
+    assert host.main([str(path)]) == 2
+    assert "twice" in capsys.readouterr().err

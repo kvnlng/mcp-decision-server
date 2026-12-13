@@ -295,7 +295,7 @@ def _config(path: Path) -> tuple[host_identity.Identity, list[tuple[str, str]]]:
     clients = table.get("client")
     if not isinstance(clients, list) or not clients:
         raise ValueError(f"{path}: needs at least one [[client]] with a name and a url")
-    found = []
+    found, seen = [], set()
     for client in clients:
         if not isinstance(client, dict):
             raise ValueError(f"{path}: each [[client]] is a table with a name and a url")
@@ -304,6 +304,10 @@ def _config(path: Path) -> tuple[host_identity.Identity, list[tuple[str, str]]]:
             raise ValueError(f"{path}: client.name: must be text")
         if not isinstance(url, str) or not url.startswith(("http://", "https://")):
             raise ValueError(f"{path}: client.url: must be an http or https address")
+        if name.strip() in seen:
+            raise ValueError(f"{path}: client.name: {name.strip()} is named twice; each client's tools carry "
+                             "the client's name")
+        seen.add(name.strip())
         found.append((name.strip(), url.strip()))
     check = host_identity.Identity(identity["issuer"].strip(), client_id.strip(), scopes)
     return check, found
