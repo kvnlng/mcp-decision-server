@@ -15,6 +15,7 @@ import contextlib
 import html
 import inspect
 import json
+import secrets
 import socket
 import sys
 import threading
@@ -91,39 +92,55 @@ def _serving(app, port: int):
 
 
 class _Notice:
-    """The check's answer: set by the page's button, waited for by the call."""
+    """The check's answer: set by the page's button, waited for by the call. The page carries a token of its
+    own, so a POST from elsewhere answers nothing."""
 
     def __init__(self):
         self.answered = threading.Event()
         self.acknowledged = 0.0
         self.declined = False
+        self.token = secrets.token_urlsafe(16)
 
 
-def _notice_html(client_name: str, tool_name: str, arguments: dict, elevation: dict) -> str:
+def _notice_html(client_name: str, tool_name: str, arguments: dict, elevation: dict, token: str) -> str:
     """The notice: which client, which tool, the arguments, the classification, and that the read is logged."""
     asked = json.dumps(arguments, default=str)
+    hidden = f"<input type='hidden' name='check' value='{html.escape(token)}'>"
     return (f"<!doctype html><html><head><meta charset='utf-8'><title>A sensitive read</title></head><body>"
             f"<h1>A sensitive read is asked for</h1>"
             f"<p>The client <b>{html.escape(client_name)}</b> would read <b>{html.escape(tool_name)}</b> with "
             f"the arguments <b>{html.escape(asked)}</b>.</p>"
             f"<p>The data is classified <b>{html.escape(str(elevation.get('classification') or ''))}</b>.</p>"
             f"<p>The read is logged, and would be explained in an audit.</p>"
-            f"<form method='post' action='/acknowledge'><button>Read it</button></form>"
-            f"<form method='post' action='/decline'><button>Decline</button></form>"
+            f"<form method='post' action='/acknowledge'>{hidden}<button>Read it</button></form>"
+            f"<form method='post' action='/decline'>{hidden}<button>Decline</button></form>"
             f"</body></html>")
 
 
 def _notice_app(notice: _Notice, client_name: str, tool_name: str, arguments: dict, elevation: dict) -> Starlette:
-    """The check's page: what the read is and that it is logged, with the two answers, each one POST."""
-    async def page(_request):
-        return HTMLResponse(_notice_html(client_name, tool_name, arguments, elevation))
+    """The check's page: what the read is and that it is logged, with the two answers, each one POST carrying the
+    page's own token, so a POST from elsewhere answers nothing."""
 
-    async def acknowledge(_request):
+    async def from_the_page(request) -> bool:
+        """Whether the POST carries the page's own token."""
+        form = await request.form()
+        return secrets.compare_digest(str(form.get("check") or ""), notice.token)
+
+    async def page(_request):
+        return HTMLResponse(_notice_html(client_name, tool_name, arguments, elevation, notice.token))
+
+    async def acknowledge(request):
+        if not await from_the_page(request):
+            return HTMLResponse("<!doctype html><meta charset='utf-8'><p>This check was not yours to answer.",
+                                status_code=403)
         notice.acknowledged = time.time()
         notice.answered.set()
         return HTMLResponse("<!doctype html><meta charset='utf-8'><p>The read may go ahead.")
 
-    async def decline(_request):
+    async def decline(request):
+        if not await from_the_page(request):
+            return HTMLResponse("<!doctype html><meta charset='utf-8'><p>This check was not yours to answer.",
+                                status_code=403)
         notice.declined = True
         notice.answered.set()
         return HTMLResponse("<!doctype html><meta charset='utf-8'><p>The read will not happen.")

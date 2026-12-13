@@ -2,6 +2,7 @@
 # Test names say what they check, and pytest fixtures are used by repeating their names.
 # pylint: disable=missing-function-docstring,redefined-outer-name
 import contextvars
+import re
 import time
 from typing import Any
 from urllib.parse import urlsplit
@@ -58,7 +59,8 @@ def client_app(name, saw, settings):
 
 
 class Browser:
-    """What the browser does: the check page is read and answered, the authorize URL is followed."""
+    """What the browser does: the check page is read and answered with the page's own token, the authorize URL is
+    followed."""
 
     def __init__(self):
         self.decide = "ack"
@@ -68,8 +70,10 @@ class Browser:
         parts = urlsplit(url)
         if parts.path == "/":
             with httpx.Client() as http:
-                self.pages.append(http.get(url).text)
-                http.post(url + ("acknowledge" if self.decide == "ack" else "decline"))
+                page = http.get(url).text
+                self.pages.append(page)
+                check = re.search(r"name='check' value='([^']*)'", page).group(1)
+                http.post(url + ("acknowledge" if self.decide == "ack" else "decline"), data={"check": check})
         else:
             with httpx.Client(follow_redirects=True) as http:
                 http.get(url)
@@ -171,6 +175,23 @@ async def test_a_refused_retry_is_one_line(hosted):
     result = await call(url, "first__asked", {"product": "P1"})
     assert result.is_error and "the elevation check did not pass" in result.content[0].text
     assert "\n" not in result.content[0].text and result.structured_content is None
+
+
+def test_the_check_page_answers_only_with_its_token():
+    """The two answers carry a token of the page's own: a POST without it is refused and answers nothing."""
+    # pylint: disable-next=protected-access
+    from starlette.testclient import TestClient
+    # pylint: disable-next=protected-access
+    notice = host._Notice()
+    # pylint: disable-next=protected-access
+    app = host._notice_app(notice, "first", "asked", {"product": "P1"}, {"classification": "confidential"})
+    with TestClient(app) as client:
+        check = re.search(r"name='check' value='([^']*)'", client.get("/").text).group(1)
+        assert client.post("/acknowledge", data={"check": "not the page's"}).status_code == 403
+        assert client.post("/decline", data={"check": ""}).status_code == 403
+        assert not notice.answered.is_set()
+        assert client.post("/acknowledge", data={"check": check}).status_code == 200
+    assert notice.answered.is_set() and notice.acknowledged > 0
 
 
 def test_the_config_is_checked(tmp_path, capsys):
