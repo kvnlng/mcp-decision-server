@@ -22,6 +22,7 @@ from mcp.types import ToolAnnotations
 from starlette.responses import JSONResponse
 
 from . import decision
+from . import elevation
 from . import oauth
 from . import serving
 from . import tracing
@@ -446,6 +447,9 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--admit-derived", metavar="STATUSES",
                         help="for testing only: admit derived rules and facts with these statuses, such as "
                              "proposed,checked,approved, not only approved ones; describe says so")
+    parser.add_argument("--audit", metavar="FILE", type=Path,
+                        help="for an environment with [sensitive]: the file the audit log of the sensitive reads "
+                             "is written to")
     portal = parser.add_argument_group("portal", "with --http and an environment: the administrator's page, on a "
                                                  "second port, signed in to with the key in DECISION_PORTAL_KEY")
     portal.add_argument("--portal", metavar="PORT", type=int, help="serve the portal on this port")
@@ -491,6 +495,20 @@ def _portal_settings(args: argparse.Namespace, keys: KeySet | None) -> tuple[str
         print(f"warning: the portal listens on {args.portal_host}: it is plain HTTP, so its key and every page cross "
               "the network unencrypted; put it behind TLS or keep it on 127.0.0.1", file=sys.stderr)
     return key, public
+
+
+def _elevation(args: argparse.Namespace, loaded) -> tuple[elevation.Gate | None, elevation.AuditLog | None]:
+    """The gate and audit log for a sensitive environment, checked before it serves; ScenarioError naming the
+    sensitive reads when the server cannot serve them."""
+    if not (isinstance(loaded, Environment) and loaded.sensitive):
+        return None, None
+    named = ", ".join(sorted(loaded.sensitive))
+    if not (args.http and args.auth == "oauth"):
+        raise ScenarioError(f"the sensitive reads ({named}) take tokens from an identity provider: start with "
+                            "--http --auth oauth; they are not served with a key or over stdio")
+    if args.audit is None:
+        raise ScenarioError(f"the sensitive reads ({named}) are logged: give --audit FILE")
+    return elevation.Gate(), elevation.AuditLog(args.audit)
 
 
 # pylint: disable-next=too-many-arguments,too-many-positional-arguments,too-many-locals
@@ -550,6 +568,9 @@ def main(argv: list[str] | None = None) -> int:
         if args.admit_derived and not is_environment(args.scenario):
             print("error: --admit-derived is for environments; a CLM scenario has no derived rules", file=sys.stderr)
             return 2
+        if args.audit is not None and not is_environment(args.scenario):
+            print("error: --audit is for environments; a CLM scenario has no sensitive reads to log", file=sys.stderr)
+            return 2
         portal_key, public = _portal_settings(args, keys) if args.portal is not None else (None, None)
         serve = serving.merged(serving.read(args.scenario), args.tools, args.exclude_tools, args.read_only)
         if serve.read_only and args.review:
@@ -565,9 +586,10 @@ def main(argv: list[str] | None = None) -> int:
         loaded = load_any(args.scenario, args.admit_derived.split(",") if args.admit_derived else None)
         trace = tracing.TraceWriter(args.trace, text=args.trace_text, read_only=serve.read_only) \
             if args.trace else None
+        gate, audit = _elevation(args, loaded)
         if isinstance(loaded, Environment):
             server = build_environment_server(loaded, trace=trace, auth=auth, serve=serve,
-                                              admin=admin)
+                                              admin=admin, gate=gate, audit=audit)
         else:
             scenario, router, tools = loaded
             server = build_server(scenario, router, tools, args.review, trace=trace, auth=auth, serve=serve)

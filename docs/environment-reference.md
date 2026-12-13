@@ -18,6 +18,7 @@ in the same order as the overview. What we measured is in [findings](findings.md
 | `[documents]`, `[collections.*]` | The document store | [Documents](#documents) |
 | `[derived]` | Slots the documents fill | [Derived rules and facts](#derived-rules-and-facts) |
 | `[serve]` | Which tools to offer | [Serving settings](environment.md#serving-settings) |
+| `[sensitive]` | The reads that need elevation | [Sensitive reads](#sensitive-reads) |
 
 A `[queries.*]`, `[decisions.*]`, `[calculations.*]`, `[judges.*]` or `[scenarios.*]` table may declare what its
 tool runs on, as `infrastructure = ["postgres"]`: a list of `postgres`, `neo4j` and `clm`, anything else refused
@@ -415,6 +416,34 @@ run one. The reference agent keeps every line, whatever tools it is given.
 take every figure from the tools); company data, the graph and the collections, reached by the tools and the resources;
 chat history, which is the client's (the server keeps none); user preferences, not kept. The CLM scenario server
 (`decision-server` on a scenario file) is unchanged: tools only, with no resources or prompts.
+
+## Sensitive reads
+
+The `[sensitive]` table names the reads that need elevation, each with the scope it needs and its classification:
+
+```toml
+[sensitive]
+document_handbook = { scope = "read:handbook", classification = "confidential" }
+"derived://in-force" = { scope = "read:handbook", classification = "confidential" }
+```
+
+A name is a tool the environment offers (`query_x`, `document_x`, `scenario_y`, …) or one of the fixed resources the
+server adds — `environment://describe` always, `derived://in-force` with a `[derived]` table; a resource-URI key is
+quoted, a tool name bare. Both keys are required: `scope` is what an elevated token must carry, `classification` the
+word the notice and the audit use. A name that is neither a tool nor a fixed resource is refused, naming it.
+
+Marking a read marks everything that stands for the same data, so the data cannot be read around the gate:
+
+- A resource that stands for a marked tool is marked with it: `document://<collection>/<id>` with
+  `document_<collection>`, `rule://<name>` with `rule`.
+- A scenario that runs a marked query is elevated with it: the branch's query pauses the scenario, and the read is
+  checked like the tool's. One limitation: a scenario running two marked queries with different scopes cannot
+  complete, since each elevation replaces the token with base plus that one scope; the read is fail-closed, and marked
+  queries usually share one scope.
+
+A read asked for without the scope answers with the elevation result, not data and not an error; the client and the
+host turn it into the check ([serving.md](serving.md#sensitive-reads-the-client-and-the-host)). An environment with
+any marked read is never served with a key or over stdio, and will not start without `--audit`.
 
 ## The reference agent and the number check
 

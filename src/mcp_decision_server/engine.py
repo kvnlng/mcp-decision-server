@@ -14,6 +14,8 @@ import itertools
 import math
 import re
 
+from mcp.server.auth.middleware.auth_context import get_access_token
+
 from . import tracing
 from .dmn import DmnError, evaluate
 from .environment import Environment
@@ -26,6 +28,30 @@ _CHECKS = {"string": lambda v: isinstance(v, str), "boolean": lambda v: isinstan
            "list": lambda v: isinstance(v, list), "any": lambda _: True}
 _ARTICLES = {"string": "text", "boolean": "true or false", "integer": "a whole number", "number": "a number",
              "list": "a list"}
+
+
+class ElevationRequired(Exception):
+    """A marked read was asked for by a token without its scope: the read pauses and the caller is asked to
+    elevate. It is not a failed step or branch — a branch that raises it is re-raised, so the whole read stops
+    and the tool can answer with the elevation result."""
+
+    def __init__(self, scope: str, classification: str):
+        super().__init__(f"a {classification} read needs the {scope} scope")
+        self.scope = scope
+        self.classification = classification
+
+
+def _elevate_if_marked(env: Environment, tool: str) -> None:
+    """A marked read the code is about to make: if the caller's token lacks the scope, pause and ask to elevate.
+    With no token at all — the owner's own derive or portal, not an agent's call over HTTP — the read is the
+    owner's to make; a server with marked reads is never served without OAuth, so it always has a token."""
+    declaration = env.sensitive.get(tool)
+    if declaration is None:
+        return
+    token = get_access_token()
+    if token is None or declaration["scope"] in token.scopes:
+        return
+    raise ElevationRequired(declaration["scope"], declaration["classification"])
 
 
 def _check(what: str, declared: dict[str, str], given: dict) -> None:
@@ -183,6 +209,7 @@ class Steps:
         """A named query's rows."""
         query = _part(self.env.queries, "query", name)
         _check(f"query {name}", query.params, params)
+        _elevate_if_marked(self.env, f"query_{name}")
         with self._recorded("query", name, params, information=query.kind):
             return self._query(query, name, params)
 
@@ -482,7 +509,10 @@ def _run_branch(env: Environment, scenario, params: dict, levers: dict, case: di
         if failed := next((step for step in steps.steps if step.get("error")), None):
             raise StepError(f"{failed['kind']} {failed['name']} failed: {failed['error']}")
         branch["status"] = "rejected" if branch["rejected_by"] else "kept"
-    # The owner's code can fail in any way; one branch failing should not stop the others
+    # An elevated read is not a failed branch: it stops the whole scenario, so the tool can answer with the
+    # elevation result. Every other failure of the owner's code is one branch's, not the others'.
+    except ElevationRequired:
+        raise
     except Exception as error:  # pylint: disable=broad-exception-caught
         branch["error"] = _message(error)
     return branch

@@ -38,6 +38,8 @@ agent = ["anthropic>=2.1.0,<3"]
 
 [project.scripts]
 decision-server = "mcp_decision_server.server:main"
+decision-client = "mcp_decision_server.client:main"
+decision-host = "mcp_decision_server.host:main"
 decision-agent = "mcp_decision_server.decision_agent:main"
 decision-new-scenario = "mcp_decision_server.new_scenario:main"
 decision-new-environment = "mcp_decision_server.new_environment:main"

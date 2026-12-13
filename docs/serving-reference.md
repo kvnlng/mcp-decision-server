@@ -30,6 +30,7 @@ provider steps, the exact rules of tool selection, the trace format and the meas
 | `--portal-host HOST`, `--portal-public-origin URL` | `127.0.0.1`, none | The portal's address, and the address a TLS-ending proxy serves it at |
 | `--ask-backend`, `--ask-model`, `--ask-model-url` | `openai`, the chat's | The portal's Ask starting model |
 | `--admit-derived STATUSES` | none | For testing only: also admit derived entries with these statuses |
+| `--audit FILE` | none | For an environment with `[sensitive]`: the file the audit log of the sensitive reads is written to |
 
 ### With tokens from your identity provider (OAuth)
 
@@ -73,6 +74,21 @@ The overview has the command ([serving.md](serving.md#with-tokens-from-your-iden
 3. An app registration for the agent, with a client secret and the application permission `decide`, granted by an
    administrator. It asks for a token with `scope=api://<server app id>/.default`.
 4. `--issuer https://login.microsoftonline.com/<tenant id>/v2.0 --audience <server app id> --scope decide`.
+
+### The elevation headers
+
+A sensitive read answers with the elevation result, and the retry carries two headers. The result — with its nonce —
+comes back to the agent, and the nonce is useless to it: the retry needs the user's elevated token, which the agent
+never sees, and the headers are never a tool argument:
+
+- `Elevation-Nonce`: the nonce the elevation result named — single-use, bound to the tool, the exact arguments and
+  the user, and short-lived. Any presentation of it consumes it, a correct one or not.
+- `Elevation-Acknowledged`: the Unix time of the acknowledgment, the host's word that the person was told the read is
+  logged. It is context, not proof, and the audit row says so.
+
+The server reads both into the gate before the read runs, and writes the row to the `--audit` file either way.
+[serving.md](serving.md#sensitive-reads-the-client-and-the-host) has the overview, and
+[environment-reference.md](environment-reference.md#sensitive-reads) the `[sensitive]` table.
 
 ## Choosing the tools, and a read-only server
 
