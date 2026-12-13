@@ -77,10 +77,14 @@ class Gate:
 
     def issue(self, tool: str, arg_hash: str, user: str, scope: str,  # pylint: disable=redefined-outer-name
               classification: str) -> dict:
-        """A nonce for this call of this tool by this user; the answer must carry `scope`."""
+        """A nonce for this call of this tool by this user; the answer must carry `scope`. Issuing drops the
+        nonces that have expired, so the gate does not grow without bound."""
         nonce = secrets.token_urlsafe(16)
         issued_at = self._now()
         with self._lock:
+            expired = [name for name, entry in self._issued.items() if issued_at > entry[5] + self._ttl]
+            for name in expired:
+                del self._issued[name]
             self._issued[nonce] = (tool, arg_hash, user, scope, classification, issued_at)
         return {"nonce": nonce, "expires": issued_at + self._ttl}
 

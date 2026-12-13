@@ -61,6 +61,17 @@ def test_an_expired_nonce_is_refused():
     assert gate.verify(nonce, "query_x", "h", "u1") is None
 
 
+def test_an_expired_nonce_is_swept():
+    """Issuing drops the nonces that have expired, so the gate does not grow without bound."""
+    clock = Clock()
+    gate = elevation.Gate(ttl=60, now=clock)
+    stale = gate.issue("query_x", "h", "u1", "read:hr", "restricted")["nonce"]
+    clock.advance(61)
+    fresh = gate.issue("query_x", "h", "u1", "read:hr", "restricted")["nonce"]
+    # pylint: disable-next=protected-access
+    assert stale not in gate._issued and fresh in gate._issued
+
+
 def test_a_token_older_than_the_nonce_is_refused():
     """The token must have been asked for after the read was, within the leeway for the issuer's clock."""
     clock = Clock()
