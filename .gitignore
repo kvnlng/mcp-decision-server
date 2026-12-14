@@ -19,3 +19,4 @@ examples/*/runs/
 # decision-agent's runs beside any environment, such as one decision-new-environment made
 runs/
 examples/noncompete/data/
+examples/sensitive_reads/audit.sqlite3

@@ -1,0 +1,4 @@
+id,kind,name,city,state,headcount
+office_hq,office,Head office,Columbus,OH,420
+office_east,office,Eastern office,Newark,NJ,85
+office_west,office,Western office,Reno,NV,60

@@ -1,0 +1,36 @@
+# Meridian Logistics' internal investigation files (made up): a small collection in PostgreSQL with pgvector that
+# only the person can read. Every read of the collection asks for a check and a fresh sign-in first
+# (docs/host-client.md); the [sensitive] table's reference is docs/environment-reference.md#sensitive-reads.
+
+[environment]
+name = "Investigation files"
+description = """NOT A REAL COMPANY: Meridian Logistics and its investigation files are made up. Internal \
+investigation files about Meridian's own matters. query_offices lists Meridian's offices — each one's id, city, \
+state and headcount — and needs no check. The investigation files are confidential: search_investigations \
+searches their passages, and document_investigations reads one file by its id (inv-001, inv-002 or inv-003), \
+each with its passages labelled "(1)", "(2)". Both of those reads ask the person to check the read and sign in \
+again before they answer."""
+functions = "sensitive_functions"
+
+[graph]
+backend = "builtin"
+nodes = "graph/nodes.csv"
+edges = "graph/edges.csv"
+
+[queries.offices]
+description = "Meridian's offices: each one's id, city, state and headcount. Not sensitive: this read needs no check."
+function = "offices"
+
+[documents]
+backend = "postgres"
+password_env = "DECISION_DOCUMENTS_PASSWORD"
+
+[collections.investigations]
+description = """Meridian's internal investigation files (made up), one file per matter, its numbered parts as \
+passages labelled "(1)", "(2)". The files cite nothing."""
+embedding_model = "embeddinggemma"
+filters = { status = "string", opened = "date" }
+
+[sensitive]
+document_investigations = { scope = "read:investigations", classification = "confidential" }
+search_investigations = { scope = "read:investigations", classification = "confidential" }

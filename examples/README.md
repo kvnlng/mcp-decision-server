@@ -1,6 +1,6 @@
 # Examples
 
-There are six examples: two scenarios and four environments ([getting started](../docs/getting-started.md#environment)
+There are seven examples: two scenarios and five environments ([getting started](../docs/getting-started.md#environment)
 explains the two kinds). Each README has the full story, how to run it and what happened when models were asked; what
 they measured, together, with the method and its limits, is in [findings](../docs/findings.md).
 
@@ -12,6 +12,7 @@ they measured, together, with the method and its limits, is in [findings](../doc
 | [new_site](new_site/README.md) (environment) | Can we open a site in an expensive area: rules an agent can explore, facts and estimates told apart, warnings and headroom at an estimate's range, approvals, a decision record for a financial officer | Real census income (ACS 2023); the company made up | Nothing |
 | [noncompete](noncompete/README.md) (environment) | Does the standard non-compete hold in each state, and how to narrow it: statutes and 4,800 court opinions in PostgreSQL, searched, read and followed by citation; an answer's citations checked against what the tools returned. Not legal advice | Real statutes and opinions (Caselaw Access Project); the company made up | PostgreSQL with pgvector; Ollama with `embeddinggemma` and `gemma4:26b`; CLM for its two judgements |
 | [handbook](handbook/README.md) (environment) | The 401(k) match and four more employee questions over private documents no model has seen: a made-up handbook in PostgreSQL and rules that cite it. Five set-ups are compared, counting wrong figures stated as fact: no tools; rules only; rules and handbook; handbook alone; and rules derived by a model, checked, read again by another model and approved. Not HR, tax or legal advice; the tables are in [measurements](handbook/measurements.md) | Made up; the 2026 IRS limit from IRS Notice 2025-67 | PostgreSQL with pgvector; Ollama with `embeddinggemma`; an Anthropic API key to derive with Claude (`derived/` is committed, so that variant runs without one) |
+| [sensitive_reads](sensitive_reads/README.md) (environment) | The host, the client and the check on a sensitive read: a made-up investigation collection in PostgreSQL, read only after the person acknowledges and signs in again, with every read logged; a fake issuer so the chain runs on one machine | Made up | PostgreSQL with pgvector; Ollama with `embeddinggemma` (to load the collection once); Node for the Inspector |
 
 `decision-agent` answers with Claude by default (an Anthropic API key or `ant auth login`) or a local model with
 `--backend ollama`. The repository includes no trained heads and no runs: `runs/` folders and `*.heads/` are written

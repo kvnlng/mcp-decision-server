@@ -1,0 +1,4 @@
+# The client for the example's server: a thin proxy in front of it, for the host (docs/host-client.md).
+[client]
+name = "meridian"
+server = "http://127.0.0.1:8000/mcp"

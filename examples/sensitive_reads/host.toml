@@ -1,0 +1,10 @@
+# The user's host for the example: signs the user in against the fake issuer and aggregates the one client.
+# The issuer is examples/sensitive_reads/fake_issuer.py — a stand-in that asks no questions, never for real use.
+[identity]
+issuer = "http://127.0.0.1:8085/realms/clm"
+client_id = "decision-host"
+scopes = ["decide"]
+
+[[client]]
+name = "meridian"
+url = "http://127.0.0.1:8100/mcp"
